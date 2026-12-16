@@ -5,7 +5,22 @@ All notable changes to `laravel-backup-restore` will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
-## [Unreleased](https://github.com/stefanzweifel/laravel-backup-restore/compare/v2.1.0...HEAD)
+## [Unreleased](https://github.com/stefanzweifel/laravel-backup-restore/compare/v2.1.1...HEAD)
+
+## [v2.1.1](https://github.com/stefanzweifel/laravel-backup-restore/compare/v2.1.0...v2.1.1) - 2026-12-16
+
+### Security
+
+- Fix a bypass of the psql meta-command check that let a crafted PostgreSQL dump run shell commands during a restore, even with `allow_psql_meta_commands` set to `false` ([GHSA-7x3j-cp2v-qfch](https://github.com/stefanzweifel/laravel-backup-restore/security/advisories/GHSA-7x3j-cp2v-qfch))
+
+The check tracked SQL strings, comments and dollar-quoted bodies with its own parser. Wherever that parser read a dump differently from psql, a `\!` command slipped through. The check now looks at each line on its own and no longer parses SQL.
+
+**This changes which dumps are accepted.** Outside COPY data, a plain-text PostgreSQL dump is refused if it contains a backslash anywhere other than the meta-commands pg_dump writes itself (`\connect`, `\restrict`, `\unrestrict` and `\.`). This includes backslashes inside string literals, function bodies and comments. If a dump you trust is refused, set `backup-restore.allow_psql_meta_commands` to `true` to import it. Custom-format dumps are restored with `pg_restore` and are not affected.
+
+### Changes
+
+- Remove ext-zip platform requirement override for PHP 8.6 ([#136](https://github.com/stefanzweifel/laravel-backup-restore/pull/136))
+- Bump ikalnytskyi/action-setup-postgres from 8 to 9 ([#135](https://github.com/stefanzweifel/laravel-backup-restore/pull/135))
 
 ## [v2.1.0](https://github.com/stefanzweifel/laravel-backup-restore/compare/v2.0.0...v2.1.0) - 2026-10-24
 
