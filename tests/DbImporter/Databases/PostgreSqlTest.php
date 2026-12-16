@@ -134,6 +134,85 @@ it('refuses a dump whose meta-command is not at the start of a line', function (
     'mid-statement' => ["SELECT 1\n\\! touch %s\n;\n"],
 ])->group('pgsql');
 
+dataset('dumps that run a shell command in psql', [
+    'a keyword ending in E before a quote' => ["SELECT CASE WHEN true THEN 'x' ELSE'\\' END; \\! touch %s\nSELECT 2;\n"],
+    'standard_conforming_strings off' => ["SET standard_conforming_strings = off;\nSELECT 'a\\''; \\! touch %s\nSELECT 2;\n"],
+    'dollar signs inside an identifier' => ["SELECT 1 AS a\$\$; \\! touch %s\nSELECT 2;\n"],
+    'a quote in a quoted identifier' => ["SELECT 1 AS \"a'b\"; \\! touch %s\n"],
+    'dashes in a quoted identifier' => ["SELECT 1 AS \"--\"; \\! touch %s\n"],
+    'a comment opener in a quoted identifier' => ["SELECT 1 AS \"/*\"; \\! touch %s\n"],
+    'a second command after \connect' => ["\\connect laravel_backup_restore \\! touch %s\n"],
+    'backticks in \connect' => ["\\connect `touch %s; echo laravel_backup_restore`\n"],
+    'backticks after \t in a fake COPY block' => ["SELECT '\nCOPY t (a) FROM stdin;\n';\n\\t `touch %s`\n\\.\n"],
+    'a backslash pair split by SJIS in a fake COPY block' => [
+        "SELECT set_config('client_' || 'encoding', 'SJIS', false);\nSELECT '\nCOPY t (a) FROM stdin;\n';\n\x81\\\\! touch %s\n\\.\n",
+    ],
+]);
+
+it('refuses a dump that runs a shell command and runs nothing', function (string $template) {
+    $marker = sys_get_temp_dir().'/lbr-pwned-psql-'.uniqid();
+    $dump = pgsqlDumpWith(sprintf($template, $marker));
+
+    try {
+        expect(fn () => pgsqlImporter()->importFromFile($dump))->toThrow(DumpContainsMetaCommand::class);
+
+        expect(file_exists($marker))->toBeFalse();
+    } finally {
+        unlink($dump);
+
+        if (file_exists($marker)) {
+            unlink($marker);
+        }
+    }
+})->with('dumps that run a shell command in psql')->group('pgsql');
+
+it('runs the shell command in those dumps when the escape hatch is on', function (string $template) {
+    // Proves each dump above reaches the shell through psql, so the test
+    // that refuses it is testing a real hole.
+    $marker = sys_get_temp_dir().'/lbr-allowed-psql-'.uniqid();
+    $dump = pgsqlDumpWith(sprintf($template, $marker));
+
+    try {
+        try {
+            pgsqlImporter()->allowMetaCommands()->importFromFile($dump);
+        } catch (ImportFailed) {
+            // Some of these dumps make psql fail after the command has run.
+        }
+
+        expect(file_exists($marker))->toBeTrue();
+    } finally {
+        unlink($dump);
+
+        if (file_exists($marker)) {
+            unlink($marker);
+        }
+    }
+})->with('dumps that run a shell command in psql')->group('pgsql');
+
+it('imports COPY data with the escapes COPY TO writes', function () {
+    $dump = pgsqlDumpWith(implode("\n", [
+        'CREATE TABLE lbr_copy (id int, body text, note text);',
+        'COPY public.lbr_copy (id, body, note) FROM stdin;',
+        "1\tline one\\nline two\\twith a tab\t\\N",
+        "2\tC:\\\\Users\\\\app\tcode in `backticks`",
+        '\.',
+        '',
+    ]));
+
+    try {
+        pgsqlImporter()->importFromFile($dump);
+    } finally {
+        unlink($dump);
+    }
+
+    $rows = DB::connection('pgsql')->table('lbr_copy')->orderBy('id')->get();
+
+    expect($rows[0]->body)->toBe("line one\nline two\twith a tab");
+    expect($rows[0]->note)->toBeNull();
+    expect($rows[1]->body)->toBe('C:\\Users\\app');
+    expect($rows[1]->note)->toBe('code in `backticks`');
+})->group('pgsql');
+
 it('hands meta-commands to psql when the escape hatch is on', function () {
     // Proves the hole the scanner closes is real, and that the opt-out works.
     $marker = sys_get_temp_dir().'/lbr-allowed-psql-'.uniqid();

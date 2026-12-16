@@ -19,9 +19,10 @@ class DumpContainsMetaCommand extends RuntimeException
     public static function found(int $lineNumber, string $metaCommand): self
     {
         return new self(
-            "The dump contains the psql meta-command `{$metaCommand}` on line {$lineNumber}. ".
-            'psql runs meta-commands such as `\!` as shell commands, so the dump is refused. '.
-            'Set `backup-restore.allow_psql_meta_commands` to true to import it anyway.',
+            "The dump contains `{$metaCommand}` on line {$lineNumber}, which psql may run as a meta-command. ".
+            'psql runs meta-commands such as `\!` as shell commands, so a dump is refused if it has a '.
+            'backslash outside COPY data that pg_dump does not write itself, even one inside a string literal. '.
+            'Set `backup-restore.allow_psql_meta_commands` to true to import a dump you trust.',
             $lineNumber,
             $metaCommand,
         );

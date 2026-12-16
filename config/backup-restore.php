@@ -20,7 +20,9 @@ return [
     /**
      * psql executes backslash meta-commands it reads from a dump, and `\!` runs
      * a shell command. Dumps are therefore scanned and refused if they contain
-     * a meta-command that pg_dump does not itself emit.
+     * a backslash outside COPY data that pg_dump does not itself emit. That
+     * includes backslashes in string literals and function bodies, which psql
+     * would not run, because the scan does not parse SQL.
      *
      * Set this to true to hand meta-commands to psql anyway. Only do that for
      * dumps you trust.

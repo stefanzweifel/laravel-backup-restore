@@ -29,9 +29,16 @@ it('allows the meta-commands pg_dump emits', function (string $line) {
     '\.',
     '\connect laravel_backup_restore',
     '\connect -reuse-previous=on "dbname=\'app\'"',
+    '\c laravel_backup_restore',
     '\restrict DswmQJ1bcOabBchaoNgtWZ1OBO4taGlcDTHRmUnccpDcY3Pcha4PHHiwgLxIrdg',
     '\unrestrict DswmQJ1bcOabBchaoNgtWZ1OBO4taGlcDTHRmUnccpDcY3Pcha4PHHiwgLxIrdg',
 ]);
+
+it('allows Windows line endings on the meta-commands pg_dump emits', function () {
+    $dump = "\\connect app\r\nSELECT 1;\r\n";
+
+    expect(scan($dump))->toBe($dump);
+});
 
 it('refuses a meta-command that pg_dump does not emit', function (string $line, string $expected) {
     expect(fn () => scan("SET client_encoding = 'UTF8';\n".$line."\nSELECT 1;\n"))
@@ -58,12 +65,39 @@ it('refuses a meta-command that is not at the start of a line', function (string
     'after a closed string' => ["SELECT 'x' \\! touch /tmp/pwned_after_string\n", '\!'],
 ]);
 
-it('leaves a backslash that psql would not run as a command', function (string $dump) {
-    expect(scan($dump))->toBe($dump);
+it('refuses a second meta-command or a backtick on a line pg_dump writes', function (string $line, string $expected) {
+    // psql starts a new meta-command at every unquoted backslash on a line,
+    // and runs text in backticks inside a meta-command's arguments.
+    expect(fn () => scan($line."\n"))->toThrow(DumpContainsMetaCommand::class, $expected);
+})->with([
+    'a second command after \connect' => ['\connect postgres \! touch /tmp/pwned', '\connect'],
+    'backticks in \connect' => ['\connect `touch /tmp/pwned; echo postgres`', '\connect'],
+    'backticks in \restrict' => ['\restrict abc `touch /tmp/pwned`', '\restrict'],
+    'a second command after \unrestrict' => ['\unrestrict abc \! touch /tmp/pwned', '\unrestrict'],
+    'text after \.' => ['\. \! touch /tmp/pwned', '\.'],
+]);
+
+it('refuses a backslash outside COPY data even where psql would not run it', function (string $dump) {
+    // The scanner does not track strings, comments or dollar-quotes, so it
+    // cannot tell these apart from a real meta-command.
+    expect(fn () => scan($dump))->toThrow(DumpContainsMetaCommand::class);
 })->with([
     'inside a line comment' => ["SELECT 1; -- \\! touch /tmp/pwned_comment\n"],
     'inside a string literal' => ["SELECT '\\! touch /tmp/pwned_string';\n"],
-    'a \\N null in COPY data' => ["COPY t (a, b) FROM stdin;\n1\t\\N\n2\t\\! touch /tmp/pwned_copy\n\\.\n"],
+    'inside a multi-line string' => ["INSERT INTO t VALUES ('line one\n\\! not a command\n');\n"],
+    'inside a dollar-quoted body' => ["CREATE FUNCTION f() RETURNS void AS \$\$\n\\! not a command\n\$\$ LANGUAGE sql;\n"],
+    'inside a block comment' => ["/* comment\n\\! not a command\n*/\n"],
+]);
+
+it('refuses the dumps that slipped past the lexer-based scanner', function (string $dump) {
+    expect(fn () => scan($dump))->toThrow(DumpContainsMetaCommand::class);
+})->with([
+    'a keyword ending in E before a quote' => ["SELECT CASE WHEN true THEN 'x' ELSE'\\' END; \\! touch /tmp/pwned\n"],
+    'standard_conforming_strings off' => ["SET standard_conforming_strings = off;\nSELECT 'a\\''; \\! touch /tmp/pwned\n"],
+    'dollar signs inside an identifier' => ["SELECT 1 AS a\$\$; \\! touch /tmp/pwned\n"],
+    'a quote in a quoted identifier' => ["SELECT 1 AS \"a'b\"; \\! touch /tmp/pwned\n"],
+    'dashes in a quoted identifier' => ["SELECT 1 AS \"--\"; \\! touch /tmp/pwned\n"],
+    'a comment opener in a quoted identifier' => ["SELECT 1 AS \"/*\"; \\! touch /tmp/pwned\n"],
 ]);
 
 it('names the line the meta-command is on', function () {
@@ -80,41 +114,70 @@ it('names the line the meta-command is on', function () {
     $this->fail('No exception was thrown.');
 });
 
-it('treats COPY data as data, backslashes included', function () {
-    $dump = <<<'SQL'
-    COPY public.users (id, note) FROM stdin;
-    1	\! touch /tmp/pwned
-    2	\.not the terminator
-    \.
-    SELECT 1;
-
-    SQL;
+it('passes the escapes COPY TO writes in COPY data', function () {
+    $dump = implode("\n", [
+        'COPY public.posts (id, body, deleted_at) FROM stdin;',
+        "1\tline one\\nline two\\twith a tab\t\\N",
+        "2\tC:\\\\Users\\\\app\t\\N",
+        "3\t\\b\\f\\r\\v\t2026-01-01",
+        "4\tMarkdown with `code`\\n\\n```php\\necho 1;\\n```\t\\N",
+        "5\t\\N\tcode in `backticks` after a null",
+        '\.',
+        'SELECT 1;',
+        '',
+    ]);
 
     expect(scan($dump))->toBe($dump);
+});
+
+it('passes non-ASCII text next to COPY escapes', function () {
+    $dump = "COPY t (a) FROM stdin;\ncafé\\nnaïve\\tdéjà vu\\\\n\n\\.\n";
+
+    expect(scan($dump))->toBe($dump);
+});
+
+it('refuses a backslash in COPY data that COPY TO does not write', function (string $row, string $expected) {
+    $dump = "COPY t (a) FROM stdin;\n{$row}\n\\.\n";
+
+    expect(fn () => scan($dump))->toThrow(DumpContainsMetaCommand::class, $expected);
+})->with([
+    'a shell command' => ['\! touch /tmp/pwned', '\!'],
+    'after a field' => ["1\t\\! touch /tmp/pwned", '\!'],
+    'after an escaped backslash' => ['a\\\\\\! touch /tmp/pwned', '\!'],
+    'a lookalike terminator' => ['\.not the terminator', '\.not'],
+    'a trailing backslash' => ['abc\\', '\\'],
+]);
+
+it('refuses COPY data that runs backticks when psql reads it as script', function (string $row, string $expected) {
+    // Without a lexer the COPY line may be text inside a string literal, and
+    // then psql reads the rows that follow as script. `\t` and friends are
+    // COPY escapes and psql meta-commands, and psql runs backticks in their
+    // arguments.
+    $dump = "SELECT '\nCOPY t (a) FROM stdin;\n';\n{$row}\n\\.\n";
+
+    expect(fn () => scan($dump))->toThrow(DumpContainsMetaCommand::class, $expected);
+})->with([
+    '\t' => ['\t `touch /tmp/pwned`', '\t'],
+    '\f' => ['\f `touch /tmp/pwned`', '\f'],
+    '\timing' => ['\timing `touch /tmp/pwned`', '\timing'],
+    '\bind' => ['\bind `touch /tmp/pwned`', '\bind'],
+    '\bind_named' => ['\bind_named s `touch /tmp/pwned`', '\bind_named'],
+    'after a field' => ["1\t\\t on `touch /tmp/pwned`", '\t'],
+    'after an escaped backslash' => ['a\\\\\\t `touch /tmp/pwned`', '\t'],
+]);
+
+it('refuses a backslash run that a multibyte client encoding would pair differently', function () {
+    // After `SET client_encoding = 'SJIS'` psql reads 0x81 and the following
+    // backslash as one character, so `\\!` becomes the meta-command `\!`.
+    $dump = "COPY t (a) FROM stdin;\n\x81\\\\! touch /tmp/pwned\n\\.\n";
+
+    expect(fn () => scan($dump))->toThrow(DumpContainsMetaCommand::class, '\!');
 });
 
 it('refuses a meta-command that follows COPY data', function () {
     $dump = "COPY public.users (id) FROM stdin;\n1\n\\.\n\\! touch /tmp/pwned\n";
 
     expect(fn () => scan($dump))->toThrow(DumpContainsMetaCommand::class);
-});
-
-it('does not read a backslash inside a string literal as a command', function () {
-    $dump = "INSERT INTO t VALUES ('line one\n\\! not a command\n');\nSELECT 1;\n";
-
-    expect(scan($dump))->toBe($dump);
-});
-
-it('does not read a backslash inside a dollar-quoted body as a command', function () {
-    $dump = "CREATE FUNCTION f() RETURNS void AS \$\$\n\\! not a command\n\$\$ LANGUAGE sql;\nSELECT 1;\n";
-
-    expect(scan($dump))->toBe($dump);
-});
-
-it('does not read a backslash inside a block comment as a command', function () {
-    $dump = "/* comment\n\\! not a command\n*/\nSELECT 1;\n";
-
-    expect(scan($dump))->toBe($dump);
 });
 
 it('still refuses a meta-command after a string literal closes', function () {

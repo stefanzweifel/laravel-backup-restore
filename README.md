@@ -48,7 +48,9 @@ return [
     /**
      * psql executes backslash meta-commands it reads from a dump, and `\!` runs
      * a shell command. Dumps are therefore scanned and refused if they contain
-     * a meta-command that pg_dump does not itself emit.
+     * a backslash outside COPY data that pg_dump does not itself emit. That
+     * includes backslashes in string literals and function bodies, which psql
+     * would not run, because the scan does not parse SQL.
      *
      * Set this to true to hand meta-commands to psql anyway. Only do that for
      * dumps you trust.
@@ -98,10 +100,14 @@ Restoring a backup from a disk you do not fully control is close to running a sh
 that disk. A database dump is a script the database client executes, and the clients do more than
 run SQL:
 
-- `psql` runs a line starting with `\!` as a shell command, whether or not stdin is a terminal.
-  There is no flag that turns that off. This package scans a plain-SQL PostgreSQL dump before
-  handing it to `psql` and refuses any meta-command that `pg_dump` does not itself emit. The
-  `allow_psql_meta_commands` config option turns the scan off for a dump you trust.
+- `psql` runs `\!` as a shell command wherever it starts a meta-command, whether or not stdin is
+  a terminal. There is no flag that turns that off. This package scans a plain-SQL PostgreSQL
+  dump before handing it to `psql` and refuses any backslash outside COPY data that `pg_dump`
+  does not itself emit. The scan doesn't parse SQL, so a backslash inside a string literal or a
+  function body also gets the dump refused, even though `psql` wouldn't run it. The
+  `allow_psql_meta_commands` config option turns the scan off for a dump you trust. Custom-format
+  dumps (`pg_dump -Fc`) are restored with `pg_restore`, which has no meta-commands, and aren't
+  scanned.
 - `sqlite3` does the same for `.shell` and `.system`. This package imports SQLite dumps through
   PDO, which has no such commands.
 - The `mysql` client rejects `system` and `\!` from redirected stdin, so MySQL and MariaDB need
