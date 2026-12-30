@@ -5,7 +5,15 @@ All notable changes to `laravel-backup-restore` will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
-## [Unreleased](https://github.com/stefanzweifel/laravel-backup-restore/compare/v2.1.1...HEAD)
+## [Unreleased](https://github.com/stefanzweifel/laravel-backup-restore/compare/v2.1.2...HEAD)
+
+## [v2.1.2](https://github.com/stefanzweifel/laravel-backup-restore/compare/v2.1.1...v2.1.2) - 2026-12-30
+
+### Security
+
+- Fix three bypasses of the psql meta-command check that let a crafted PostgreSQL dump run shell commands during a restore, even with `allow_psql_meta_commands` set to `false` ([GHSA-vgv3-j5fv-ghvq](https://github.com/stefanzweifel/laravel-backup-restore/security/advisories/GHSA-vgv3-j5fv-ghvq))
+
+Plain-text PostgreSQL dumps that contain a NUL byte are now refused. `pg_dump` doesn't write NUL bytes to plain-text dumps, so regular backups are not affected.
 
 ## [v2.1.1](https://github.com/stefanzweifel/laravel-backup-restore/compare/v2.1.0...v2.1.1) - 2026-12-16
 
