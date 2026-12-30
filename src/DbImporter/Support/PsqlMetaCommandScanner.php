@@ -49,9 +49,16 @@ class PsqlMetaCommandScanner
         'bind',
         'bind_named',
         'f',
+        'restrict',
         't',
         'timing',
     ];
+
+    /**
+     * The whitespace that ends a meta-command's name in psql, which is
+     * `[ \t\n\r\f\v]` in psqlscanslash.l.
+     */
+    protected const string PSQL_WHITESPACE = " \t\n\r\f\v";
 
     protected bool $inCopyData = false;
 
@@ -71,6 +78,15 @@ class PsqlMetaCommandScanner
         try {
             while (($line = fgets($stream)) !== false) {
                 $lineNumber++;
+
+                // psql reads lines as C strings. It drops everything after a
+                // NUL byte, including the newline, and appends the next line,
+                // so its lines would no longer match the ones checked here.
+                // PostgreSQL text cannot contain a NUL byte, so pg_dump never
+                // writes one to a plain-text dump.
+                if (str_contains($line, "\0")) {
+                    throw DumpContainsMetaCommand::nulByte($lineNumber);
+                }
 
                 if ($this->inCopyData) {
                     $this->guardCopyDataLine($line, $lineNumber);
@@ -180,7 +196,7 @@ class PsqlMetaCommandScanner
             // backslash, and its arguments up to the end of the line. Every
             // run is checked, whether or not it pairs up, so a shift in
             // pairing cannot hide a command.
-            $nameLength = strcspn($content, " \t\f\v\\", $end);
+            $nameLength = strcspn($content, static::PSQL_WHITESPACE.'\\', $end);
             $name = substr($content, $end, $nameLength);
             $afterName = $end + $nameLength;
 

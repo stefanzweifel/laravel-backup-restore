@@ -27,4 +27,15 @@ class DumpContainsMetaCommand extends RuntimeException
             $metaCommand,
         );
     }
+
+    public static function nulByte(int $lineNumber): self
+    {
+        return new self(
+            "The dump contains a NUL byte on line {$lineNumber}. psql joins such a line with the next one, ".
+            'which can hide a meta-command, and pg_dump does not write NUL bytes to a plain-text dump. '.
+            'Set `backup-restore.allow_psql_meta_commands` to true to import a dump you trust.',
+            $lineNumber,
+            "\0",
+        );
+    }
 }

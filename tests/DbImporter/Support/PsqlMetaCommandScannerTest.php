@@ -164,7 +164,48 @@ it('refuses COPY data that runs backticks when psql reads it as script', functio
     '\bind_named' => ['\bind_named s `touch /tmp/pwned`', '\bind_named'],
     'after a field' => ["1\t\\t on `touch /tmp/pwned`", '\t'],
     'after an escaped backslash' => ['a\\\\\\t `touch /tmp/pwned`', '\t'],
+    '\restrict' => ['\restrict `touch /tmp/pwned`', '\restrict'],
 ]);
+
+it('refuses COPY data where any whitespace psql accepts separates a command from backticks', function (string $command, string $separator) {
+    $dump = "SELECT '\nCOPY t (a) FROM stdin;\n';\n{$command}{$separator}`touch /tmp/pwned`\n\\.\n";
+
+    expect(fn () => scan($dump))->toThrow(DumpContainsMetaCommand::class, $command);
+})->with([
+    '\t', '\f', '\bind', '\bind_named', '\timing', '\restrict',
+])->with([
+    'space' => [' '],
+    'tab' => ["\t"],
+    'carriage return' => ["\r"],
+    'carriage return and space' => ["\r "],
+    'form feed' => ["\f"],
+    'vertical tab' => ["\v"],
+]);
+
+it('refuses a NUL byte', function (string $dump, int $lineNumber) {
+    // psql drops the rest of a line after a NUL byte, including the newline,
+    // and appends the next line to what is left.
+    try {
+        scan($dump);
+    } catch (DumpContainsMetaCommand $exception) {
+        expect($exception->lineNumber)->toBe($lineNumber);
+        expect($exception->getMessage())->toContain('NUL byte');
+
+        return;
+    }
+
+    $this->fail('No exception was thrown.');
+})->with([
+    'in \connect arguments' => ["\\connect app\0\n`touch /tmp/pwned`\n", 1],
+    'in COPY data' => ["SELECT '\nCOPY t (a) FROM stdin;\n';\n\\t\0\n `touch /tmp/pwned`\n\\.\n", 4],
+    'on a line without a backslash' => ["SELECT 1;\0\n", 1],
+]);
+
+it('passes carriage returns in COPY data that no backtick follows', function () {
+    $dump = "COPY t (a) FROM stdin;\nfoo\\t\rbar\n\\.\n";
+
+    expect(scan($dump))->toBe($dump);
+});
 
 it('refuses a backslash run that a multibyte client encoding would pair differently', function () {
     // After `SET client_encoding = 'SJIS'` psql reads 0x81 and the following
