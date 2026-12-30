@@ -142,7 +142,9 @@ dataset('dumps that run a shell command in psql', [
     'dashes in a quoted identifier' => ["SELECT 1 AS \"--\"; \\! touch %s\n"],
     'a comment opener in a quoted identifier' => ["SELECT 1 AS \"/*\"; \\! touch %s\n"],
     'a second command after \connect' => ["\\connect laravel_backup_restore \\! touch %s\n"],
-    'backticks in \connect' => ["\\connect `touch %s; echo laravel_backup_restore`\n"],
+    // "&&" and not ";": psql runs backticks through cmd.exe on Windows, where
+    // ";" does not separate commands and ends up in the name of the touched file.
+    'backticks in \connect' => ["\\connect `touch %s && echo laravel_backup_restore`\n"],
     'backticks after \t in a fake COPY block' => ["SELECT '\nCOPY t (a) FROM stdin;\n';\n\\t `touch %s`\n\\.\n"],
     'a backslash pair split by SJIS in a fake COPY block' => [
         "SELECT set_config('client_' || 'encoding', 'SJIS', false);\nSELECT '\nCOPY t (a) FROM stdin;\n';\n\x81\\\\! touch %s\n\\.\n",
